@@ -1,0 +1,67 @@
+name: Release Cache
+
+on:
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Release tag or ref to build
+        required: true
+        type: string
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    env:
+      CACHIX_CACHE_NAME: ${{ vars.CACHIX_CACHE_NAME || 'energy-nix' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.event.release.tag_name }}
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Configure Cachix
+        uses: cachix/cachix-action@v17
+        with:
+          name: ${{ env.CACHIX_CACHE_NAME }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: true
+
+      - name: Check flake
+        run: nix flake check -L
+
+      - name: Build release outputs
+        id: build
+        run: |
+          set -eu
+          energyplus_path="$(nix build --no-link --print-out-paths .#energyplus)"
+          bcvtb_path="$(nix build --no-link --print-out-paths .#bcvtb)"
+
+          echo "energyplus_path=$energyplus_path" >> "$GITHUB_OUTPUT"
+          echo "bcvtb_path=$bcvtb_path" >> "$GITHUB_OUTPUT"
+
+      - name: Push release outputs
+        run: |
+          set -eu
+          cachix push "$CACHIX_CACHE_NAME" \
+            "${{ steps.build.outputs.energyplus_path }}" \
+            "${{ steps.build.outputs.bcvtb_path }}"
+
+      - name: Pin release outputs
+        run: |
+          set -eu
+          release_tag="${{ inputs.ref || github.event.release.tag_name }}"
+          cachix pin "$CACHIX_CACHE_NAME" "${release_tag}-energyplus" "${{ steps.build.outputs.energyplus_path }}"
+          cachix pin "$CACHIX_CACHE_NAME" "${release_tag}-bcvtb" "${{ steps.build.outputs.bcvtb_path }}"
